@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>メロディ抽出</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <section class="toolbar">
+        <div>
+          <h1>メロディ抽出</h1>
+          <p>音楽ファイルを解析し、推定したメロディを音名・長さ・簡易楽譜で表示します。</p>
+        </div>
+        <div class="controls">
+          <label>
+            音声ファイル
+            <select id="fileSelect"></select>
+          </label>
+          <label>
+            下限Hz
+            <input id="minFreq" type="number" min="70" max="600" step="10" value="140" />
+          </label>
+          <label>
+            上限Hz
+            <input id="maxFreq" type="number" min="180" max="1200" step="10" value="880" />
+          </label>
+          <button id="analyzeButton">解析する</button>
+          <button id="downloadButton" disabled>CSV保存</button>
+        </div>
+      </section>
+
+      <section class="player-row">
+        <audio id="audio" controls></audio>
+        <div class="status" id="status">音声ファイルを読み込み中です。</div>
+      </section>
+
+      <section class="score-section">
+        <div class="section-title">
+          <h2>簡易楽譜</h2>
+          <span id="summary"></span>
+        </div>
+        <div class="score-wrap">
+          <svg id="score" role="img" aria-label="抽出したメロディの簡易楽譜"></svg>
+        </div>
+      </section>
+
+      <section class="table-section">
+        <div class="section-title">
+          <h2>音名と長さ</h2>
+          <span>start は開始位置、duration は音の長さです。</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>音名</th>
+                <th>開始(ms)</th>
+                <th>長さ(ms)</th>
+                <th>周波数(Hz)</th>
+                <th>信頼度</th>
+              </tr>
+            </thead>
+            <tbody id="notesBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
