@@ -4,7 +4,221 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>メロディ抽出</title>
-    <link rel="stylesheet" href="./styles.css" />
+    <style>
+:root {
+  color-scheme: light;
+  --bg: #f7f6f2;
+  --panel: #ffffff;
+  --ink: #252525;
+  --muted: #666666;
+  --line: #dedbd2;
+  --accent: #0f766e;
+  --accent-dark: #0b5f59;
+  --note: #1f2937;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+
+.app {
+  width: min(1180px, calc(100vw - 32px));
+  margin: 0 auto;
+  padding: 28px 0 48px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 32px;
+  letter-spacing: 0;
+}
+
+h2 {
+  font-size: 19px;
+}
+
+p,
+.section-title span,
+.status {
+  color: var(--muted);
+}
+
+p {
+  margin-top: 6px;
+}
+
+.controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+select,
+input,
+button {
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+}
+
+select,
+input {
+  min-width: 280px;
+  padding: 0 12px;
+  background: var(--panel);
+}
+
+input {
+  min-width: 92px;
+  width: 92px;
+}
+
+input[type="file"] {
+  min-width: 220px;
+  width: 220px;
+  padding: 7px 10px;
+}
+
+button {
+  padding: 0 18px;
+  color: #ffffff;
+  background: var(--accent);
+  border-color: var(--accent);
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--accent-dark);
+}
+
+button:disabled {
+  color: #8a8a8a;
+  background: #e9e6de;
+  border-color: #e9e6de;
+  cursor: default;
+}
+
+.player-row,
+.score-section,
+.table-section {
+  margin-top: 22px;
+}
+
+.player-row {
+  display: grid;
+  grid-template-columns: minmax(280px, 520px) 1fr;
+  align-items: center;
+  gap: 16px;
+}
+
+audio {
+  width: 100%;
+}
+
+.status {
+  min-height: 24px;
+}
+
+.section-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 10px;
+}
+
+.score-wrap,
+.table-wrap {
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+#score {
+  display: block;
+  min-width: 100%;
+  height: 430px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--panel);
+}
+
+th,
+td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  white-space: nowrap;
+}
+
+th:nth-child(2),
+td:nth-child(2) {
+  text-align: left;
+  font-weight: 700;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  background: #eeece5;
+  color: #3f3f3f;
+  font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .toolbar,
+  .player-row,
+  .section-title {
+    display: grid;
+    align-items: stretch;
+  }
+
+  .controls {
+    align-items: stretch;
+  }
+
+  select,
+  input,
+  button {
+    width: 100%;
+  }
+}
+
+    </style>
   </head>
   <body>
     <main class="app">
@@ -73,6 +287,604 @@
       </section>
     </main>
 
-    <script src="./app.js"></script>
+    <script>
+const fileSelect = document.querySelector("#fileSelect");
+const uploadInput = document.querySelector("#uploadInput");
+const minFreq = document.querySelector("#minFreq");
+const maxFreq = document.querySelector("#maxFreq");
+const analyzeButton = document.querySelector("#analyzeButton");
+const downloadButton = document.querySelector("#downloadButton");
+const audio = document.querySelector("#audio");
+const statusEl = document.querySelector("#status");
+const summaryEl = document.querySelector("#summary");
+const notesBody = document.querySelector("#notesBody");
+const score = document.querySelector("#score");
+const scoreWrap = document.querySelector(".score-wrap");
+
+let latestResult = null;
+let latestScoreLayout = [];
+let cursorFrame = null;
+let localAudioFile = null;
+let localAudioUrl = "";
+
+function setStatus(message) {
+  statusEl.textContent = message;
+}
+
+function escapeCsv(value) {
+  const text = String(value ?? "");
+  return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+function median(values) {
+  if (!values.length) return 0;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function midiToNote(midi) {
+  const names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+  return `${names[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 1}`;
+}
+
+function freqToMidi(freq) {
+  return Math.round(69 + 12 * Math.log2(freq / 440));
+}
+
+function resampleTo16k(channelData, sourceRate) {
+  const targetRate = 16000;
+  if (sourceRate === targetRate) return channelData;
+  const ratio = sourceRate / targetRate;
+  const length = Math.floor(channelData.length / ratio);
+  const output = new Float32Array(length);
+  for (let i = 0; i < length; i += 1) {
+    const sourceIndex = i * ratio;
+    const left = Math.floor(sourceIndex);
+    const right = Math.min(channelData.length - 1, left + 1);
+    const amount = sourceIndex - left;
+    output[i] = channelData[left] * (1 - amount) + channelData[right] * amount;
+  }
+  return output;
+}
+
+function estimatePitch(samples, start, frameSize, sampleRate, range) {
+  let rms = 0;
+  for (let i = 0; i < frameSize; i += 1) {
+    const sample = samples[start + i] || 0;
+    rms += sample * sample;
+  }
+  rms = Math.sqrt(rms / frameSize);
+  if (rms < 0.012) return null;
+
+  const minTau = Math.floor(sampleRate / range.max);
+  const maxTau = Math.floor(sampleRate / range.min);
+  let bestTau = 0;
+  let bestScore = -Infinity;
+
+  for (let tau = minTau; tau <= maxTau; tau += 1) {
+    let corr = 0;
+    let energyA = 0;
+    let energyB = 0;
+    for (let i = 0; i < frameSize - maxTau; i += 2) {
+      const a = samples[start + i] || 0;
+      const b = samples[start + i + tau] || 0;
+      corr += a * b;
+      energyA += a * a;
+      energyB += b * b;
+    }
+    const score = corr / (Math.sqrt(energyA * energyB) || 1);
+    if (score > bestScore) {
+      bestScore = score;
+      bestTau = tau;
+    }
+  }
+
+  if (bestScore < 0.42 || !bestTau) return null;
+  const frequency = sampleRate / bestTau;
+  if (!Number.isFinite(frequency) || frequency < range.min || frequency > range.max) return null;
+  return { frequency, confidence: bestScore };
+}
+
+function smoothFrames(frames) {
+  return frames.map((frame, index) => {
+    if (!frame.frequency) return frame;
+    const nearby = frames
+      .slice(Math.max(0, index - 2), Math.min(frames.length, index + 3))
+      .filter((item) => item.frequency)
+      .map((item) => item.midi);
+    const midi = Math.round(median(nearby));
+    return { ...frame, midi, note: midiToNote(midi) };
+  });
+}
+
+function mergeNotes(frames, hopMs) {
+  const notes = [];
+  let current = null;
+
+  for (const frame of frames) {
+    if (!frame.frequency) {
+      if (current) current.gap += hopMs;
+      if (current && current.gap > hopMs * 2) {
+        current.durationMs = Math.max(0, current.endMs - current.startMs);
+        notes.push(current);
+        current = null;
+      }
+      continue;
+    }
+
+    if (!current) {
+      current = {
+        note: frame.note,
+        midi: frame.midi,
+        startMs: frame.timeMs,
+        endMs: frame.timeMs + hopMs,
+        samples: [frame.frequency],
+        confidence: frame.confidence,
+        gap: 0,
+      };
+      continue;
+    }
+
+    if (Math.abs(frame.midi - current.midi) <= 1 && current.gap <= hopMs * 2) {
+      current.samples.push(frame.frequency);
+      current.midi = Math.round(median(current.samples.map(freqToMidi)));
+      current.note = midiToNote(current.midi);
+      current.endMs = frame.timeMs + hopMs;
+      current.confidence = Math.max(current.confidence, frame.confidence);
+      current.gap = 0;
+      continue;
+    }
+
+    current.durationMs = Math.max(0, current.endMs - current.startMs);
+    notes.push(current);
+    current = {
+      note: frame.note,
+      midi: frame.midi,
+      startMs: frame.timeMs,
+      endMs: frame.timeMs + hopMs,
+      samples: [frame.frequency],
+      confidence: frame.confidence,
+      gap: 0,
+    };
+  }
+
+  if (current) {
+    current.durationMs = Math.max(0, current.endMs - current.startMs);
+    notes.push(current);
+  }
+
+  return notes
+    .filter((note) => note.durationMs >= 120)
+    .map((note, index) => ({
+      index: index + 1,
+      note: note.note,
+      midi: note.midi,
+      frequency: Number(median(note.samples).toFixed(2)),
+      startMs: Math.round(note.startMs),
+      durationMs: Math.round(note.durationMs),
+      confidence: Number(note.confidence.toFixed(2)),
+    }));
+}
+
+function analyzeSamples(samples, sampleRate, range) {
+  const frameSize = 2048;
+  const hopSize = 1024;
+  const hopMs = (hopSize / sampleRate) * 1000;
+  const frames = [];
+
+  for (let start = 0; start + frameSize < samples.length; start += hopSize) {
+    const pitch = estimatePitch(samples, start, frameSize, sampleRate, range);
+    const timeMs = (start / sampleRate) * 1000;
+    if (!pitch) {
+      frames.push({ timeMs, frequency: null, midi: null, note: null, confidence: 0 });
+      continue;
+    }
+    const midi = freqToMidi(pitch.frequency);
+    frames.push({
+      timeMs,
+      frequency: pitch.frequency,
+      midi,
+      note: midiToNote(midi),
+      confidence: pitch.confidence,
+    });
+  }
+
+  return mergeNotes(smoothFrames(frames), hopMs);
+}
+
+async function analyzeLocalAudio(file, range) {
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) throw new Error("このブラウザでは音声解析に対応していません。");
+  const context = new AudioContextClass();
+  const buffer = await context.decodeAudioData(await file.arrayBuffer());
+  const mono = new Float32Array(buffer.length);
+
+  for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
+    const data = buffer.getChannelData(channel);
+    for (let i = 0; i < data.length; i += 1) mono[i] += data[i] / buffer.numberOfChannels;
+  }
+
+  await context.close();
+  const samples = resampleTo16k(mono, buffer.sampleRate);
+  return {
+    file: file.name || "selected-audio",
+    range,
+    sampleRate: 16000,
+    durationMs: Math.round(buffer.duration * 1000),
+    notes: analyzeSamples(samples, 16000, range),
+  };
+}
+
+function downloadCsv() {
+  if (!latestResult) return;
+  const rows = [
+    ["index", "note", "startMs", "durationMs", "frequency", "confidence"],
+    ...latestResult.notes.map((note) => [
+      note.index,
+      note.note,
+      note.startMs,
+      note.durationMs,
+      note.frequency,
+      note.confidence,
+    ]),
+  ];
+  const csv = rows.map((row) => row.map(escapeCsv).join(",")).join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `${latestResult.file.replace(/\.[^.]+$/, "")}-melody.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+function renderTable(notes) {
+  notesBody.innerHTML = "";
+  if (!notes.length) {
+    notesBody.innerHTML = `<tr><td colspan="6">音符としてまとまるピッチが見つかりませんでした。</td></tr>`;
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const note of notes) {
+    const row = document.createElement("tr");
+    row.innerHTML = `
+      <td>${note.index}</td>
+      <td>${note.note}</td>
+      <td>${note.startMs}</td>
+      <td>${note.durationMs}</td>
+      <td>${note.frequency}</td>
+      <td>${note.confidence}</td>
+    `;
+    fragment.appendChild(row);
+  }
+  notesBody.appendChild(fragment);
+}
+
+function staffPosition(midi, top, spacing) {
+  const sharpLetters = ["C", "C", "D", "D", "E", "F", "F", "G", "G", "A", "A", "B"];
+  const letterSteps = { C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6 };
+  const pitchClass = ((midi % 12) + 12) % 12;
+  const octave = Math.floor(midi / 12) - 1;
+  const letter = sharpLetters[pitchClass];
+  const diatonicStep = octave * 7 + letterSteps[letter];
+  const e4Step = 4 * 7 + letterSteps.E;
+  const bottomLine = top + spacing * 4;
+  return {
+    y: bottomLine - ((diatonicStep - e4Step) * spacing) / 2,
+    accidental: [1, 3, 6, 8, 10].includes(pitchClass) ? "#" : "",
+  };
+}
+
+function renderScore(notes) {
+  const left = 96;
+  const right = 80;
+  const pixelsPerMs = 0.055;
+  const minNoteGap = 34;
+  let nextX = left;
+  const notePositions = notes.map((note) => {
+    const x = nextX;
+    nextX += Math.max(minNoteGap, note.durationMs * pixelsPerMs);
+    return { note, x };
+  });
+  const width = Math.max(1040, nextX + right);
+  const height = 430;
+  const top = 112;
+  const spacing = 13;
+  const labelY = 292;
+  const durationY = 312;
+  const noteRx = 10;
+  const noteRy = 7;
+  score.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  score.setAttribute("width", String(width));
+  score.setAttribute("height", String(height));
+  score.innerHTML = "";
+  latestScoreLayout = [];
+  if (scoreWrap) scoreWrap.scrollLeft = 0;
+
+  const svg = "http://www.w3.org/2000/svg";
+  const make = (tag, attrs = {}) => {
+    const element = document.createElementNS(svg, tag);
+    for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
+    return element;
+  };
+
+  for (let i = 0; i < 5; i += 1) {
+    score.appendChild(make("line", {
+      x1: 28,
+      x2: width - 28,
+      y1: top + i * spacing,
+      y2: top + i * spacing,
+      stroke: "#333",
+      "stroke-width": "1",
+    }));
+  }
+
+  score.appendChild(make("text", {
+    x: 34,
+    y: top + spacing * 3.8,
+    "font-size": "52",
+    "font-family": "serif",
+    fill: "#222",
+  })).textContent = "𝄞";
+
+  notePositions.forEach(({ note, x }) => {
+    const position = staffPosition(note.midi, top, spacing);
+    const y = position.y;
+    latestScoreLayout.push({ x, startMs: note.startMs, endMs: note.startMs + note.durationMs });
+
+    for (let ledger = top - spacing; ledger >= y - 2; ledger -= spacing) {
+      score.appendChild(make("line", {
+        x1: x - 16,
+        x2: x + 16,
+        y1: ledger,
+        y2: ledger,
+        stroke: "#333",
+        "stroke-width": "1",
+      }));
+    }
+    for (let ledger = top + spacing * 5; ledger <= y + 2; ledger += spacing) {
+      score.appendChild(make("line", {
+        x1: x - 16,
+        x2: x + 16,
+        y1: ledger,
+        y2: ledger,
+        stroke: "#333",
+        "stroke-width": "1",
+      }));
+    }
+
+    score.appendChild(make("ellipse", {
+      cx: x,
+      cy: y,
+      rx: noteRx,
+      ry: noteRy,
+      fill: "#1f2937",
+      transform: `rotate(-18 ${x} ${y})`,
+    }));
+    if (position.accidental) {
+      score.appendChild(make("text", {
+        x: x - 24,
+        y: y + 5,
+        "text-anchor": "middle",
+        "font-size": "18",
+        "font-family": "serif",
+        fill: "#1f2937",
+      })).textContent = position.accidental;
+    }
+    score.appendChild(make("line", {
+      x1: x + noteRx - 2,
+      x2: x + noteRx - 2,
+      y1: y,
+      y2: y - 46,
+      stroke: "#1f2937",
+      "stroke-width": "2",
+    }));
+    score.appendChild(make("text", {
+      x,
+      y: labelY,
+      "text-anchor": "middle",
+      "font-size": "12",
+      fill: "#444",
+    })).textContent = note.note;
+    score.appendChild(make("text", {
+      x,
+      y: durationY,
+      "text-anchor": "middle",
+      "font-size": "11",
+      fill: "#777",
+    })).textContent = `${note.durationMs}ms`;
+  });
+
+  score.appendChild(make("line", {
+    id: "playCursor",
+    x1: left,
+    x2: left,
+    y1: top - 26,
+    y2: durationY + 18,
+    stroke: "#dc2626",
+    "stroke-width": "3",
+    "stroke-linecap": "round",
+    opacity: "0",
+  }));
+}
+
+function cursorXForTime(currentMs) {
+  if (!latestScoreLayout.length) return null;
+  if (currentMs <= latestScoreLayout[0].startMs) return latestScoreLayout[0].x;
+
+  for (let i = 0; i < latestScoreLayout.length - 1; i += 1) {
+    const current = latestScoreLayout[i];
+    const next = latestScoreLayout[i + 1];
+    if (currentMs >= current.startMs && currentMs <= next.startMs) {
+      const span = Math.max(1, next.startMs - current.startMs);
+      const amount = Math.min(1, Math.max(0, (currentMs - current.startMs) / span));
+      return current.x + (next.x - current.x) * amount;
+    }
+  }
+
+  const last = latestScoreLayout[latestScoreLayout.length - 1];
+  return currentMs <= last.endMs ? last.x : null;
+}
+
+function updatePlaybackCursor() {
+  const cursor = document.querySelector("#playCursor");
+  if (!cursor) return;
+
+  const x = cursorXForTime(audio.currentTime * 1000);
+  if (x === null || audio.paused || audio.ended) {
+    cursor.setAttribute("opacity", "0");
+  } else {
+    cursor.setAttribute("x1", String(x));
+    cursor.setAttribute("x2", String(x));
+    cursor.setAttribute("opacity", "1");
+    if (scoreWrap) {
+      const target = x - scoreWrap.clientWidth * 0.38;
+      const maxScroll = scoreWrap.scrollWidth - scoreWrap.clientWidth;
+      scoreWrap.scrollLeft = Math.max(0, Math.min(maxScroll, target));
+    }
+  }
+
+  if (!audio.paused && !audio.ended) {
+    cursorFrame = requestAnimationFrame(updatePlaybackCursor);
+  }
+}
+
+function startPlaybackCursor() {
+  if (cursorFrame) cancelAnimationFrame(cursorFrame);
+  updatePlaybackCursor();
+}
+
+function stopPlaybackCursor() {
+  if (cursorFrame) cancelAnimationFrame(cursorFrame);
+  cursorFrame = null;
+  updatePlaybackCursor();
+}
+
+async function loadFiles() {
+  let data = { files: [] };
+  try {
+    const response = await fetch("/api/files");
+    if (response.ok) data = await response.json();
+  } catch (error) {
+    data = { files: [] };
+  }
+  const selected = fileSelect.value;
+  fileSelect.innerHTML = "";
+  if (localAudioFile) {
+    const option = document.createElement("option");
+    option.value = "__local__";
+    option.textContent = localAudioFile.name || "選択した音声ファイル";
+    fileSelect.appendChild(option);
+  }
+  for (const file of data.files) {
+    const option = document.createElement("option");
+    option.value = file.name;
+    option.textContent = file.name;
+    fileSelect.appendChild(option);
+  }
+  if (localAudioFile || data.files.length) {
+    fileSelect.value = selected && [...fileSelect.options].some((option) => option.value === selected)
+      ? selected
+      : fileSelect.options[0].value;
+    audio.src = fileSelect.value === "__local__" ? localAudioUrl : `/audio/${encodeURIComponent(fileSelect.value)}`;
+    setStatus("解析準備ができました。");
+    analyzeButton.disabled = false;
+  } else {
+    setStatus("ファイル追加から音声ファイルを選んでください。GitHub上でもスマホ内のファイルをそのまま解析できます。");
+    analyzeButton.disabled = true;
+  }
+}
+
+async function uploadFile() {
+  const file = uploadInput.files?.[0];
+  if (!file) return;
+  const fallbackExt = file.type.includes("wav")
+    ? ".wav"
+    : file.type.includes("mp4") || file.type.includes("aac")
+      ? ".m4a"
+      : file.type.includes("flac")
+        ? ".flac"
+        : file.type.includes("ogg")
+          ? ".ogg"
+          : ".mp3";
+  const uploadName = file.name || `selected-audio${fallbackExt}`;
+
+  analyzeButton.disabled = true;
+  downloadButton.disabled = true;
+  latestResult = null;
+  summaryEl.textContent = "";
+  notesBody.innerHTML = "";
+  if (localAudioUrl) URL.revokeObjectURL(localAudioUrl);
+  localAudioFile = file.name ? file : new File([file], uploadName, { type: file.type || "audio/mpeg" });
+  localAudioUrl = URL.createObjectURL(localAudioFile);
+  await loadFiles();
+  fileSelect.value = "__local__";
+  audio.src = localAudioUrl;
+  setStatus("ファイルを読み込みました。解析できます。");
+  analyzeButton.disabled = false;
+  uploadInput.value = "";
+}
+
+async function analyze() {
+  const file = fileSelect.value;
+  if (!file) {
+    setStatus("先にファイル追加から音声ファイルを選んでください。");
+    return;
+  }
+  latestResult = null;
+  downloadButton.disabled = true;
+  analyzeButton.disabled = true;
+  setStatus("解析中です。曲の長さによって少し時間がかかります。");
+  summaryEl.textContent = "";
+  notesBody.innerHTML = "";
+
+  try {
+    const range = {
+      min: Math.max(70, Math.min(600, Number(minFreq.value) || 140)),
+      max: Math.max((Number(minFreq.value) || 140) + 80, Math.min(1200, Number(maxFreq.value) || 880)),
+    };
+    let data;
+    if (file === "__local__" && localAudioFile) {
+      data = await analyzeLocalAudio(localAudioFile, range);
+    } else {
+    const params = new URLSearchParams({
+      file,
+      min: String(range.min),
+      max: String(range.max),
+    });
+    const response = await fetch(`/api/analyze?${params.toString()}`);
+    data = await response.json();
+    if (!response.ok) throw new Error(data.error || "解析に失敗しました。");
+    }
+    latestResult = data;
+    renderTable(data.notes);
+    renderScore(data.notes);
+    const seconds = Math.round(data.durationMs / 1000);
+    summaryEl.textContent = `${data.notes.length}音を抽出 / 音源 ${seconds}秒 / ${data.range.min}-${data.range.max}Hz`;
+    setStatus("解析が完了しました。伴奏が強い部分は推定が揺れることがあります。");
+    downloadButton.disabled = data.notes.length === 0;
+  } catch (error) {
+    setStatus(error.message);
+  } finally {
+    analyzeButton.disabled = false;
+  }
+}
+
+fileSelect.addEventListener("change", () => {
+  audio.src = fileSelect.value === "__local__" ? localAudioUrl : `/audio/${encodeURIComponent(fileSelect.value)}`;
+});
+uploadInput.addEventListener("change", uploadFile);
+analyzeButton.addEventListener("click", analyze);
+downloadButton.addEventListener("click", downloadCsv);
+audio.addEventListener("play", startPlaybackCursor);
+audio.addEventListener("pause", stopPlaybackCursor);
+audio.addEventListener("ended", stopPlaybackCursor);
+audio.addEventListener("seeked", updatePlaybackCursor);
+audio.addEventListener("timeupdate", updatePlaybackCursor);
+
+loadFiles();
+
+    </script>
   </body>
 </html>
